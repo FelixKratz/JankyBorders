@@ -1,5 +1,6 @@
 #pragma once
 #include <CoreGraphics/CoreGraphics.h>
+#include <math.h>
 
 struct gradient {
   enum { TL_TO_BR, TR_TO_BL } direction;
@@ -38,6 +39,25 @@ static inline void colors_mix(uint32_t color1,
   }
 }
 
+static inline uint32_t colors_lerp(uint32_t from, uint32_t to, float t) {
+  float fa, fr, fg, fb, ta, tr, tg, tb;
+  colors_from_hex(from, &fa, &fr, &fg, &fb);
+  colors_from_hex(to, &ta, &tr, &tg, &tb);
+
+  // Mix premultiplied colors, such that fading from or to a transparent
+  // color does not pass through its (invisible) rgb components
+  float a = fa + (ta - fa) * t;
+  if (a <= 0.f) return 0;
+  float r = (fr * fa + (tr * ta - fr * fa) * t) / a;
+  float g = (fg * fa + (tg * ta - fg * fa) * t) / a;
+  float b = (fb * fa + (tb * ta - fb * fa) * t) / a;
+
+  return ((uint32_t)lroundf(a * 255.f) << 24)
+         | ((uint32_t)lroundf(r * 255.f) << 16)
+         | ((uint32_t)lroundf(g * 255.f) << 8)
+         | (uint32_t)lroundf(b * 255.f);
+}
+
 static inline void drawing_set_fill(CGContextRef context, uint32_t color) {
   float a,r,g,b;
   colors_from_hex(color, &a, &r, &g, &b);
@@ -50,14 +70,14 @@ static inline void drawing_set_stroke(CGContextRef context, uint32_t color) {
   CGContextSetRGBStrokeColor(context, r, g, b, a);
 }
 
-static inline void drawing_set_stroke_and_fill(CGContextRef context, uint32_t color, bool glow) {
+static inline void drawing_set_stroke_and_fill(CGContextRef context, uint32_t color, float glow) {
   float a,r,g,b;
   colors_from_hex(color, &a, &r, &g, &b);
   CGContextSetRGBFillColor(context, r, g, b, a);
   CGContextSetRGBStrokeColor(context, r, g, b, a);
 
-  if (glow) {
-    CGColorRef color_ref = CGColorCreateGenericRGB(r, g, b, 1.0);
+  if (glow > 0.f) {
+    CGColorRef color_ref = CGColorCreateGenericRGB(r, g, b, glow);
     CGContextSetShadowWithColor(context, CGSizeZero, 10.0, color_ref);
     CGColorRelease(color_ref);
   }

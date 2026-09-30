@@ -2,8 +2,11 @@
 #include "hashtable.h"
 #include "misc/extern.h"
 #include "windows.h"
+#include <math.h>
 #include <pthread.h>
 #include <time.h>
+
+#define BORDER_FADE_INTERVAL (NSEC_PER_SEC / 120)
 
 extern struct settings g_settings;
 extern bool g_mission_control_active;
@@ -71,10 +74,11 @@ static void border_draw_gradient_glow(CGContextRef context,
                                       float inset,
                                       float corner_radius,
                                       float blur_radius,
+                                      float glow,
                                       bool square) {
   float a, r, g, b;
   colors_mix(gradient->color1, gradient->color2, &a, &r, &g, &b);
-  CGColorRef glow_color = CGColorCreateGenericRGB(r, g, b, a);
+  CGColorRef glow_color = CGColorCreateGenericRGB(r, g, b, a * glow);
 
   CGContextSaveGState(context);
   CGContextSetShadowWithColor(context, CGSizeZero, blur_radius, glow_color);
@@ -101,17 +105,62 @@ static void border_draw_gradient_glow(CGContextRef context,
   CGContextRestoreGState(context);
 }
 
+static struct gradient color_style_as_gradient(struct color_style* style) {
+  if (style->stype == COLOR_STYLE_GRADIENT) return style->gradient;
+  return (struct gradient){ .direction = TL_TO_BR,
+                            .color1 = style->color,
+                            .color2 = style->color };
+}
+
+static struct color_style color_style_mix(struct color_style* from, struct color_style* to, float t, float* glow) {
+  *glow = (from->glow ? 1.f - t : 0.f) + (to->glow ? t : 0.f);
+
+  if (t <= 0.f) return *from;
+  if (t >= 1.f) return *to;
+
+  struct color_style mix = { .glow = *glow > 0.f };
+  if (from->stype == COLOR_STYLE_GRADIENT
+      || to->stype == COLOR_STYLE_GRADIENT) {
+    struct gradient from_gradient = color_style_as_gradient(from);
+    struct gradient to_gradient = color_style_as_gradient(to);
+    mix.stype = COLOR_STYLE_GRADIENT;
+    mix.gradient.direction = to->stype == COLOR_STYLE_GRADIENT
+                             ? to_gradient.direction
+                             : from_gradient.direction;
+    mix.gradient.color1 = colors_lerp(from_gradient.color1,
+                                      to_gradient.color1,
+                                      t                    );
+    mix.gradient.color2 = colors_lerp(from_gradient.color2,
+                                      to_gradient.color2,
+                                      t                    );
+  } else {
+    mix.stype = COLOR_STYLE_SOLID;
+    mix.color = colors_lerp(from->color, to->color, t);
+  }
+  return mix;
+}
+
 static void border_draw(struct border* border, CGRect frame, struct settings* settings) {
   CGContextSaveGState(border->context);
   border->needs_redraw = false;
-  struct color_style color_style = border->focused
-                                   ? settings->active_window
-                                   : settings->inactive_window;
+
+  float level = border->focused ? 1.f : 0.f;
+  if (border->fade_timer) {
+    // smoothstep easing
+    level = border->focus_level * border->focus_level
+            * (3.f - 2.f * border->focus_level);
+  }
+
+  float glow;
+  struct color_style color_style = color_style_mix(&settings->inactive_window,
+                                                   &settings->active_window,
+                                                   level,
+                                                   &glow                     );
 
   CGGradientRef gradient = NULL;
   CGPoint gradient_dir[2];
   if (color_style.stype == COLOR_STYLE_SOLID) {
-    drawing_set_stroke_and_fill(border->context, color_style.color, color_style.glow);
+    drawing_set_stroke_and_fill(border->context, color_style.color, glow);
   } else if (color_style.stype == COLOR_STYLE_GRADIENT) {
     CGAffineTransform trans = CGAffineTransformMakeScale(frame.size.width,
                                                          frame.size.height);
@@ -178,6 +227,7 @@ static void border_draw(struct border* border, CGRect frame, struct settings* se
                                 inset,
                                 corner_radius,
                                 blur_radius,
+                                glow,
                                 square               );
     }
 
@@ -347,10 +397,76 @@ struct border* border_create() {
   return border;
 }
 
+static void border_fade_stop(struct border* border) {
+  if (!border->fade_timer) return;
+  dispatch_source_cancel(border->fade_timer);
+  dispatch_release(border->fade_timer);
+  border->fade_timer = NULL;
+}
+
+static void border_fade_step(struct border* border) {
+  pthread_mutex_lock(&border->mutex);
+  struct settings* settings = border_get_settings(border);
+
+  uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  float step = settings->fade_duration > 0.f
+               ? (now - border->fade_last_tick) / 1e6f
+                 / settings->fade_duration
+               : 1.f;
+  border->fade_last_tick = now;
+
+  float target = border->focused ? 1.f : 0.f;
+  border->focus_level = border->focus_level < target
+                        ? fminf(border->focus_level + step, target)
+                        : fmaxf(border->focus_level - step, target);
+
+  // The final frame is drawn from the focus state alone
+  if (border->focus_level == target) border_fade_stop(border);
+
+  // A skipped frame is redrawn by the next regular update
+  border->needs_redraw = true;
+  if (border->wid
+      && !border->too_small
+      && !border->external_proxy_wid
+      && !g_mission_control_active  ) {
+    border_draw(border, border->frame, settings);
+  }
+  pthread_mutex_unlock(&border->mutex);
+}
+
+void border_set_focused(struct border* border, bool focused) {
+  struct settings* settings = border_get_settings(border);
+
+  pthread_mutex_lock(&border->mutex);
+  if (settings->fade_duration > 0.f && border->wid && !border->fade_timer) {
+    border->focus_level = border->focused ? 1.f : 0.f;
+    border->fade_last_tick = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    border->fade_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,
+                                                0,
+                                                0,
+                                                dispatch_get_main_queue());
+    dispatch_source_set_timer(border->fade_timer,
+                              dispatch_time(DISPATCH_TIME_NOW,
+                                            BORDER_FADE_INTERVAL),
+                              BORDER_FADE_INTERVAL,
+                              NSEC_PER_MSEC                     );
+    dispatch_source_set_event_handler(border->fade_timer, ^{
+      border_fade_step(border);
+    });
+    dispatch_resume(border->fade_timer);
+  }
+  border->focused = focused;
+  border->needs_redraw = true;
+  pthread_mutex_unlock(&border->mutex);
+
+  border_update(border, true);
+}
+
 void border_destroy(struct border* border) {
   border_hide(border);
   dispatch_async(dispatch_get_main_queue(), ^{
     pthread_mutex_lock(&border->mutex);
+    border_fade_stop(border);
     border_destroy_window(border);
     if (border->proxy) border_destroy(border->proxy);
     animation_stop(&border->animation);

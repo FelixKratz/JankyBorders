@@ -78,6 +78,37 @@ int main(void) {
   assert_close(g, 0.0f);
   assert_close(b, 1.0f);
 
-  puts("color style parsing and glow mixing: ok");
+  assert(colors_lerp(0xffff0000, 0xff0000ff, 0.0f) == 0xffff0000);
+  assert(colors_lerp(0xffff0000, 0xff0000ff, 1.0f) == 0xff0000ff);
+  assert(colors_lerp(0xffff0000, 0xff0000ff, 0.5f) == 0xff800080);
+
+  // Fading from transparent keeps the target rgb instead of passing through
+  // the invisible black of 0x00000000
+  assert(colors_lerp(0x00000000, 0xffffffff, 0.5f) == 0x80ffffff);
+  assert(colors_lerp(0xffffffff, 0x00000000, 0.5f) == 0x80ffffff);
+  assert(colors_lerp(0x00000000, 0x00ffffff, 0.5f) == 0);
+
+  char fade[] = "fade_duration=200";
+  char* fade_arguments[] = { fade };
+  mask = parse_settings(&settings, 1, fade_arguments);
+  assert(mask == BORDER_UPDATE_MASK_SETTING);
+  assert_close(settings.fade_duration, 200.0f);
+
+  char fade_zero[] = "fade_duration=0";
+  char* fade_zero_arguments[] = { fade_zero };
+  mask = parse_settings(&settings, 1, fade_zero_arguments);
+  assert(mask == BORDER_UPDATE_MASK_SETTING);
+  assert_close(settings.fade_duration, 0.0f);
+
+  settings.fade_duration = 150.0f;
+  char fade_negative[] = "fade_duration=-5";
+  char fade_inf[] = "fade_duration=inf";
+  char fade_nan[] = "fade_duration=nan";
+  char* fade_invalid_arguments[] = { fade_negative, fade_inf, fade_nan };
+  mask = parse_settings(&settings, 3, fade_invalid_arguments);
+  assert(mask == 0);
+  assert_close(settings.fade_duration, 150.0f);
+
+  puts("color style parsing, glow mixing and fade: ok");
   return 0;
 }

@@ -64,6 +64,14 @@ accessibility permissions.\& Improves compatibility with other tools
 modifying window properties on a system level (e.\&g.\& yabai).\&
 .PP
 .RE
+\fBfade_duration=<float>\fR
+.RS 4
+Duration in milliseconds of the color transition when the focus moves
+between windows: the border of the previously focused window fades to
+\fIinactive_color\fR while the border of the newly focused window fades to
+\fIactive_color\fR.\& A value of \fI0\fR (default) disables the transition.\&
+.PP
+.RE
 \fBblacklist=<application_list>\fR
 .RS 4
 The applications specified here are excluded from being bordered.\& For
@@ -109,13 +117,20 @@ constituents take a base 16 number, i.\&e.\& \fI0-F\fR.\&
 .PP
 The color argument can take the special values: 
 .br
-	\fIgradient(top_left=0xAARRGGBB,bottom_right=0xAARRGGBB)\fR 
+	\fIgradient(top_left=0xAARRGGBB,bottom_right=0xAARRGGBB)\fR
 .br
-	\fIgradient(top_right=0xAARRGGBB,bottom_left=0xAARRGGBB)\fR 
+	\fIgradient(top_right=0xAARRGGBB,bottom_left=0xAARRGGBB)\fR
 .br
-	\fIglow(0xAARRGGBB)\fR 
+	\fIglow(0xAARRGGBB)\fR
+.br
+	\fIglow(gradient(top_left=0xAARRGGBB,bottom_right=0xAARRGGBB))\fR
+.br
+	\fIglow(gradient(top_right=0xAARRGGBB,bottom_left=0xAARRGGBB))\fR
 .br
 (You might need to quote these arguments depending on your shell)
+.PP
+The glow color for a gradient is the alpha-weighted blend of its two
+endpoint colors.\&
 .PP
 .RE
 \fB<application_list>\fR

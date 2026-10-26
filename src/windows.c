@@ -159,6 +159,16 @@ void windows_update_inactive(struct table* windows) {
   }
 }
 
+void windows_hide_all(struct table* windows) {
+  for (int i = 0; i < windows->capacity; ++i) {
+    struct bucket* bucket = windows->buckets[i];
+    while (bucket) {
+      if (bucket->value) border_hide(bucket->value);
+      bucket = bucket->next;
+    }
+  }
+}
+
 void windows_window_update(struct table* windows, uint32_t wid) {
   struct border* border = table_find(windows, &wid);
   if (border) border_update(border, true);
@@ -172,15 +182,11 @@ static bool windows_window_focus(struct table* windows, uint32_t wid) {
       if (bucket->value) {
         struct border* border = bucket->value;
         if (border->focused && border->target_wid != wid) {
-          border->focused = false;
-          border->needs_redraw = true;
-          border_update(border, true);
+          border_set_focused(border, false);
         }
 
         if (!border->focused && border->target_wid == wid) {
-          border->focused = true;
-          border->needs_redraw = true;
-          border_update(border, true);
+          border_set_focused(border, true);
         }
 
         if (border->target_wid == wid) found_window = true;

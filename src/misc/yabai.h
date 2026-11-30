@@ -16,7 +16,6 @@ void border_update_internal(struct border* border, struct settings* settings);
 
 struct track_transform_payload {
   int cid;
-  uint32_t border_wid;
   uint32_t proxy_wid;
   uint32_t target_wid;
   CGAffineTransform initial_transform;
@@ -25,7 +24,8 @@ struct track_transform_payload {
 struct yabai_proxy_payload {
   union { struct border* proxy; struct border* border; };
   struct settings settings;
-  uint32_t border_wid;
+  int num_border_wids;
+  uint32_t border_wids[BORDER_MAX_PIECES];
   uint32_t real_wid;
   uint32_t external_proxy_wid;
 };
@@ -47,8 +47,9 @@ static CVReturn track_transform(CVDisplayLinkRef display_link, const CVTimeStamp
 
   CFTypeRef transaction = SLSTransactionCreate(payload->cid);
   if (transaction) {
+    // The (hidden) border strips are not transformed along: they are
+    // repositioned by border_update_internal once the animation ends.
     SLSTransactionSetWindowTransform(transaction, payload->proxy_wid, 0, 0, border_transform);
-    SLSTransactionSetWindowTransform(transaction, payload->border_wid, 0, 0, border_transform);
     SLSTransactionCommit(transaction, 0);
     CFRelease(transaction);
   }
@@ -66,8 +67,7 @@ static void* yabai_proxy_begin_proc(void* context) {
   CGRect proxy_frame;
   SLSGetWindowBounds(proxy->cid, info->external_proxy_wid, &proxy_frame);
 
-  payload->proxy_wid = proxy->wid;
-  payload->border_wid = info->border_wid;
+  payload->proxy_wid = proxy->wids[0];
   payload->target_wid = info->external_proxy_wid;
   payload->cid = proxy->cid;
 
@@ -93,12 +93,14 @@ static void* yabai_proxy_begin_proc(void* context) {
   CFTypeRef transaction = SLSTransactionCreate(proxy->cid);
   if (transaction) {
     SLSTransactionOrderWindow(transaction,
-                              proxy->wid,
+                              proxy->wids[0],
                               info->settings.border_order,
                               info->external_proxy_wid    );
 
-    SLSTransactionSetWindowAlpha(transaction, info->border_wid, 0.f);
-    SLSTransactionSetWindowAlpha(transaction, proxy->wid, 1.f);
+    for (int i = 0; i < info->num_border_wids; i++) {
+      SLSTransactionSetWindowAlpha(transaction, info->border_wids[i], 0.f);
+    }
+    SLSTransactionSetWindowAlpha(transaction, proxy->wids[0], 1.f);
     SLSTransactionCommit(transaction, 0);
     CFRelease(transaction);
   }
@@ -116,6 +118,16 @@ static void* yabai_proxy_end_proc(void* context) {
   border->external_proxy_wid = 0;
   border_update_internal(border, &info->settings);
   border->event_buffer.disable_coalescing = false;
+
+  // Only show the border again once it has been moved into place
+  CFTypeRef transaction = SLSTransactionCreate(border->cid);
+  if (transaction) {
+    for (int i = 0; i < border->num_pieces; i++) {
+      SLSTransactionSetWindowAlpha(transaction, border->wids[i], 1.f);
+    }
+    SLSTransactionCommit(transaction, 0);
+    CFRelease(transaction);
+  }
   pthread_mutex_unlock(&border->mutex);
   free(context);
   return NULL;
@@ -144,7 +156,10 @@ static inline void yabai_proxy_begin(struct table* windows, uint32_t wid, uint32
     struct yabai_proxy_payload* payload
                             = malloc(sizeof(struct yabai_proxy_payload));
     payload->proxy = border->proxy;
-    payload->border_wid = border->wid;
+    payload->num_border_wids = border->num_pieces;
+    for (int i = 0; i < border->num_pieces; i++) {
+      payload->border_wids[i] = border->wids[i];
+    }
     payload->external_proxy_wid = border->external_proxy_wid;
     payload->real_wid = real_wid;
     payload->settings = *border_get_settings(border);
@@ -165,14 +180,6 @@ static inline void yabai_proxy_end(struct table* windows, uint32_t wid, uint32_t
     struct border* proxy = border->proxy;
     border->proxy = NULL;
 
-    CFTypeRef transaction = SLSTransactionCreate(border->cid);
-    if (transaction) {
-      SLSTransactionSetWindowAlpha(transaction, proxy->wid, 0.f);
-      SLSTransactionSetWindowAlpha(transaction, border->wid, 1.f);
-      SLSTransactionCommit(transaction, 0);
-      CFRelease(transaction);
-    }
-
     animation_stop(&proxy->animation);
     border_destroy(proxy);
 
@@ -180,7 +187,7 @@ static inline void yabai_proxy_end(struct table* windows, uint32_t wid, uint32_t
                                   = malloc(sizeof(struct yabai_proxy_payload));
 
     payload->border = border;
-    payload->border_wid = border->wid;
+    payload->num_border_wids = 0;
     payload->settings = *border_get_settings(border);
 
     dispatch_async(dispatch_get_main_queue(), ^{

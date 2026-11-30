@@ -13,6 +13,10 @@
 #define BORDER_STYLE_SQUARE 's'
 #define BORDER_PADDING 8.0
 #define BORDER_TSMN 3.27f
+// A border is split into (up to) four thin strip windows covering only the
+// ring around the target window, instead of one full-size, mostly
+// transparent window. This keeps the backing stores tiny.
+#define BORDER_MAX_PIECES 4
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
 #define BORDER_TSMW 52.f
@@ -68,8 +72,13 @@ struct border {
   bool sticky;
 
   uint64_t sid;
-  uint32_t wid;
   uint32_t target_wid;
+
+  // wids[0] always exists when the border has windows; pieces are in
+  // border-local, top-left origin coordinates relative to `origin`.
+  int num_pieces;
+  uint32_t wids[BORDER_MAX_PIECES];
+  CGRect pieces[BORDER_MAX_PIECES];
 
   float radius;
   float inner_radius;
@@ -78,7 +87,6 @@ struct border {
   CGRect frame;
   CGRect target_bounds;
   CGRect drawing_bounds;
-  CGContextRef context;
 
   struct animation animation;
   struct event_buffer event_buffer;

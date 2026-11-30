@@ -15,10 +15,45 @@ struct settings* border_get_settings(struct border* border) {
 }
 
 static void border_destroy_window(struct border* border) {
-  if (border->context) CGContextRelease(border->context);
-  if (border->wid) SLSReleaseWindow(border->cid, border->wid);
-  border->wid = 0;
-  border->context = NULL;
+  for (int i = 0; i < border->num_pieces; i++) {
+    if (border->wids[i]) SLSReleaseWindow(border->cid, border->wids[i]);
+    border->wids[i] = 0;
+  }
+  border->num_pieces = 0;
+}
+
+// Splits the (origin zero) border frame into the pieces that actually need
+// pixels. Everything drawn lies outside the target window's rounded outline,
+// so only a ring of thickness `offset + corner radius` has to be backed.
+static int border_layout_pieces(struct border* border, CGRect frame, struct settings* settings, CGRect pieces[BORDER_MAX_PIECES]) {
+  float offset = settings->border_width + BORDER_PADDING;
+  float inward = fmaxf(fmaxf(border->radius, border->inner_radius),
+                       fmaxf(9.f, BORDER_TSMN                    )) + 2.f;
+  float t = ceilf(offset + inward);
+  float w = frame.size.width;
+  float h = frame.size.height;
+
+  // Fractional frame sizes (e.g. width=13.3) would put the pieces on a
+  // different pixel grid than the full window: keep a single window there.
+  if (border->is_proxy
+      || settings->show_background
+      || w != floorf(w)
+      || h != floorf(h)
+      || w <= 2.f * t
+      || h <= 2.f * t + 1.f) {
+    pieces[0] = frame;
+    return 1;
+  }
+
+  // Piece origins are kept on whole points, such that every piece samples
+  // the exact same pixel grid as a single full-size window would.
+  float right = floorf(w - t);
+  float bottom = floorf(h - t);
+  pieces[0] = CGRectMake(0, 0, w, t);                         // top
+  pieces[1] = CGRectMake(0, bottom, w, h - bottom);           // bottom
+  pieces[2] = CGRectMake(0, t, t, bottom - t);                // left
+  pieces[3] = CGRectMake(right, t, w - right, bottom - t);    // right
+  return 4;
 }
 
 static bool border_check_too_small(struct border* border, CGRect window_frame) {
@@ -55,9 +90,8 @@ static bool border_calculate_bounds(struct border* border, CGRect* frame, struct
   return true;
 }
 
-static void border_draw(struct border* border, CGRect frame, struct settings* settings) {
-  CGContextSaveGState(border->context);
-  border->needs_redraw = false;
+static void border_draw_content(struct border* border, CGContextRef context, CGRect frame, struct settings* settings) {
+  CGContextSaveGState(context);
   struct color_style color_style = border->focused
                                    ? settings->active_window
                                    : settings->inactive_window;
@@ -67,7 +101,7 @@ static void border_draw(struct border* border, CGRect frame, struct settings* se
   if (color_style.stype == COLOR_STYLE_SOLID
      || color_style.stype == COLOR_STYLE_GLOW) {
     bool glow = color_style.stype == COLOR_STYLE_GLOW;
-    drawing_set_stroke_and_fill(border->context, color_style.color, glow);
+    drawing_set_stroke_and_fill(context, color_style.color, glow);
   } else if (color_style.stype == COLOR_STYLE_GRADIENT) {
     CGAffineTransform trans = CGAffineTransformMakeScale(frame.size.width,
                                                          frame.size.height);
@@ -76,8 +110,8 @@ static void border_draw(struct border* border, CGRect frame, struct settings* se
                                        gradient_dir          );
   }
 
-  CGContextSetLineWidth(border->context, settings->border_width);
-  CGContextClearRect(border->context, frame);
+  CGContextSetLineWidth(context, settings->border_width);
+  CGContextClearRect(context, frame);
 
   CGRect path_rect = border->drawing_bounds;
   CGMutablePathRef inner_clip_path = CGPathCreateMutable();
@@ -98,17 +132,17 @@ static void border_draw(struct border* border, CGRect frame, struct settings* se
                          border->inner_radius,
                          border->inner_radius             );
   }
-  drawing_clip_between_rect_and_path(border->context, frame, inner_clip_path);
+  drawing_clip_between_rect_and_path(context, frame, inner_clip_path);
 
   if (settings->border_style == BORDER_STYLE_SQUARE) {
     if (color_style.stype == COLOR_STYLE_SOLID
        || color_style.stype == COLOR_STYLE_GLOW) {
-      drawing_draw_square_with_inset(border->context,
+      drawing_draw_square_with_inset(context,
                                      path_rect,
                                      -settings->border_width / 2.f);
     }
     else if (color_style.stype == COLOR_STYLE_GRADIENT) {
-      drawing_draw_square_gradient_with_inset(border->context,
+      drawing_draw_square_gradient_with_inset(context,
                                               gradient,
                                               gradient_dir,
                                               path_rect,
@@ -118,7 +152,7 @@ static void border_draw(struct border* border, CGRect frame, struct settings* se
     float corner_radius = settings->border_style == BORDER_STYLE_ROUND_UNIFORM ? 9.0 : border->radius;
 
     if (settings->border_style == BORDER_STYLE_ROUND_UNIFORM) {
-      drawing_draw_rounded_rect_with_inset(border->context,
+      drawing_draw_rounded_rect_with_inset(context,
                                            path_rect,
                                            corner_radius,
                                            true            );
@@ -126,12 +160,12 @@ static void border_draw(struct border* border, CGRect frame, struct settings* se
 
     if (color_style.stype == COLOR_STYLE_SOLID
        || color_style.stype == COLOR_STYLE_GLOW) {
-      drawing_draw_rounded_rect_with_inset(border->context,
+      drawing_draw_rounded_rect_with_inset(context,
                                            path_rect,
                                            corner_radius,
                                            false           );
     } else if (color_style.stype == COLOR_STYLE_GRADIENT) {
-      drawing_draw_rounded_gradient_with_inset(border->context,
+      drawing_draw_rounded_gradient_with_inset(context,
                                                gradient,
                                                gradient_dir,
                                                path_rect,
@@ -141,36 +175,77 @@ static void border_draw(struct border* border, CGRect frame, struct settings* se
   CGGradientRelease(gradient);
 
   if (settings->show_background && settings->border_order != 1) {
-    CGContextRestoreGState(border->context);
-    CGContextSaveGState(border->context);
+    CGContextRestoreGState(context);
+    CGContextSaveGState(context);
     color_style = settings->background;
     if (color_style.stype == COLOR_STYLE_SOLID
        || color_style.stype == COLOR_STYLE_GLOW) {
-      drawing_draw_filled_path(border->context,
+      drawing_draw_filled_path(context,
                                inner_clip_path,
                                color_style.color);
     }
   }
   CFRelease(inner_clip_path);
-  CGContextFlush(border->context);
-  CGContextRestoreGState(border->context);
-  SLSFlushWindowContentRegion(border->cid, border->wid, NULL);
-  SLSWindowThaw(border->cid, border->wid);
+  CGContextFlush(context);
+  CGContextRestoreGState(context);
 }
 
-void border_create_window(struct border* border, CGRect frame, bool unmanaged, bool hidpi) {
+// Draws the part of the full border frame that is covered by `piece` into a
+// context whose origin is the bottom left corner of that piece.
+static void border_draw_piece(struct border* border, CGContextRef context, CGRect frame, CGRect piece, struct settings* settings) {
+  // Pieces are top-left based, the context is bottom-left based: shift the
+  // full border drawing such that this context shows its slice of it.
+  CGContextTranslateCTM(context,
+                        -piece.origin.x,
+                        -(frame.size.height
+                          - piece.origin.y
+                          - piece.size.height));
+  border_draw_content(border, context, frame, settings);
+}
+
+static void border_draw(struct border* border, CGRect frame, struct settings* settings) {
+  border->needs_redraw = false;
+  for (int i = 0; i < border->num_pieces; i++) {
+    uint32_t wid = border->wids[i];
+    // The drawing context is only kept alive while drawing: holding it keeps
+    // a client-side copy of the backing store resident for every window.
+    CGContextRef context = SLWindowContextCreate(border->cid, wid, NULL);
+    if (context) {
+      CGContextSetInterpolationQuality(context, kCGInterpolationNone);
+      border_draw_piece(border, context, frame, border->pieces[i], settings);
+      CGContextRelease(context);
+      SLSFlushWindowContentRegion(border->cid, wid, NULL);
+    }
+    SLSWindowThaw(border->cid, wid);
+  }
+}
+
+static void border_create_windows(struct border* border, CGRect frame, CGRect* pieces, int count, bool unmanaged, bool hidpi) {
   pthread_mutex_lock(&border->mutex);
   int cid = border->cid;
-  border->wid = window_create(cid, frame, hidpi, unmanaged);
+  if (!border->sid) border->sid = window_space_id(cid, border->target_wid);
+
+  for (int i = 0; i < count; i++) {
+    CGRect shape = { CGPointZero, pieces[i].size };
+    if (CGRectIsNull(pieces[i])) shape = pieces[i];
+    border->wids[i] = window_create(cid, shape, hidpi, unmanaged);
+    border->pieces[i] = pieces[i];
+    window_send_to_space(cid, border->wids[i], border->sid);
+  }
+  border->num_pieces = count;
 
   border->frame = frame;
   border->needs_redraw = true;
-  border->context = SLWindowContextCreate(cid, border->wid, NULL);
-  CGContextSetInterpolationQuality(border->context, kCGInterpolationNone);
-
-  if (!border->sid) border->sid = window_space_id(cid, border->target_wid);
-  window_send_to_space(cid, border->wid, border->sid);
   pthread_mutex_unlock(&border->mutex);
+}
+
+void border_create_window(struct border* border, CGRect frame, bool unmanaged, bool hidpi) {
+  border_create_windows(border, frame, &frame, 1, unmanaged, hidpi);
+}
+
+static CGPoint border_piece_origin(struct border* border, int i) {
+  return (CGPoint){ border->origin.x + border->pieces[i].origin.x,
+                    border->origin.y + border->pieces[i].origin.y };
 }
 
 void border_update_internal(struct border* border, struct settings* settings) {
@@ -195,11 +270,20 @@ void border_update_internal(struct border* border, struct settings* settings) {
   int level = window_level(cid, border->target_wid);
   int sub_level = window_sub_level(cid, border->target_wid);
 
-  if (!border->wid) {
-    border_create_window(border,
-                         frame,
-                         border->is_proxy,
-                         settings->hidpi  );
+  CGRect pieces[BORDER_MAX_PIECES];
+  int num_pieces = border_layout_pieces(border, frame, settings, pieces);
+
+  if (border->num_pieces && border->num_pieces != num_pieces) {
+    border_destroy_window(border);
+  }
+
+  if (!border->num_pieces) {
+    border_create_windows(border,
+                          frame,
+                          pieces,
+                          num_pieces,
+                          border->is_proxy,
+                          settings->hidpi  );
   }
 
   bool disabled_update = false;
@@ -207,12 +291,21 @@ void border_update_internal(struct border* border, struct settings* settings) {
     disabled_update = true;
     SLSDisableUpdate(cid);
 
-    CFTypeRef frame_region;
-    CGSNewRegionWithRect(&frame, &frame_region);
+    for (int i = 0; i < border->num_pieces; i++) {
+      border->pieces[i] = pieces[i];
+      CGRect shape = { CGPointZero, pieces[i].size };
+      CGPoint origin = border_piece_origin(border, i);
+      CFTypeRef frame_region;
+      CGSNewRegionWithRect(&shape, &frame_region);
 
-    SLSWindowFreezeWithOptions(border->cid, border->wid, NULL);
-    SLSSetWindowShape(border->cid, border->wid, border->origin.x, border->origin.y, frame_region);
-    CFRelease(frame_region);
+      SLSWindowFreezeWithOptions(border->cid, border->wids[i], NULL);
+      SLSSetWindowShape(border->cid,
+                        border->wids[i],
+                        origin.x,
+                        origin.y,
+                        frame_region    );
+      CFRelease(frame_region);
+    }
 
     border->needs_redraw = true;
     border->frame = frame;
@@ -221,25 +314,29 @@ void border_update_internal(struct border* border, struct settings* settings) {
   if (border->needs_redraw) border_draw(border, frame, settings);
 
   CFTypeRef transaction = SLSTransactionCreate(cid);
-  if(!transaction) return;
-  SLSTransactionMoveWindowWithGroup(transaction, border->wid, border->origin);
-
-  if (!border->is_proxy) {
-    CGAffineTransform transform = CGAffineTransformIdentity;
-    transform.tx = -border->origin.x;
-    transform.ty = -border->origin.y;
-    SLSTransactionSetWindowTransform(transaction,
-                                     border->wid,
-                                     0,
-                                     0,
-                                     transform   );
+  if (!transaction) {
+    if (disabled_update) SLSReenableUpdate(cid);
+    return;
   }
-  SLSTransactionSetWindowLevel(transaction, border->wid, level);
-  SLSTransactionSetWindowSubLevel(transaction, border->wid, sub_level);
-  SLSTransactionOrderWindow(transaction,
-                            border->wid,
-                            settings->border_order,
-                            border->target_wid      );
+
+  for (int i = 0; i < border->num_pieces; i++) {
+    uint32_t wid = border->wids[i];
+    CGPoint origin = border_piece_origin(border, i);
+    SLSTransactionMoveWindowWithGroup(transaction, wid, origin);
+
+    if (!border->is_proxy) {
+      CGAffineTransform transform = CGAffineTransformIdentity;
+      transform.tx = -origin.x;
+      transform.ty = -origin.y;
+      SLSTransactionSetWindowTransform(transaction, wid, 0, 0, transform);
+    }
+    SLSTransactionSetWindowLevel(transaction, wid, level);
+    SLSTransactionSetWindowSubLevel(transaction, wid, sub_level);
+    SLSTransactionOrderWindow(transaction,
+                              wid,
+                              settings->border_order,
+                              border->target_wid      );
+  }
   SLSTransactionCommit(transaction, 0);
   CFRelease(transaction);
 
@@ -251,8 +348,10 @@ void border_update_internal(struct border* border, struct settings* settings) {
     clear_tags |= (1ULL << 45);
   }
 
-  SLSSetWindowTags(cid, border->wid, &set_tags, 0x40);
-  SLSClearWindowTags(cid, border->wid, &clear_tags, 0x40);
+  for (int i = 0; i < border->num_pieces; i++) {
+    SLSSetWindowTags(cid, border->wids[i], &set_tags, 0x40);
+    SLSClearWindowTags(cid, border->wids[i], &clear_tags, 0x40);
+  }
 
   if (disabled_update) SLSReenableUpdate(cid);
 }
@@ -323,14 +422,18 @@ void border_move(struct border* border) {
                             - settings->border_width
                             - BORDER_PADDING          };
 
+    border->target_bounds = window_frame;
+    border->origin = origin;
     CFTypeRef transaction = SLSTransactionCreate(border->cid);
     if (transaction) {
-      SLSTransactionMoveWindowWithGroup(transaction, border->wid, origin);
+      for (int i = 0; i < border->num_pieces; i++) {
+        SLSTransactionMoveWindowWithGroup(transaction,
+                                          border->wids[i],
+                                          border_piece_origin(border, i));
+      }
       SLSTransactionCommit(transaction, 0);
       CFRelease(transaction);
     }
-    border->target_bounds = window_frame;
-    border->origin = origin;
     pthread_mutex_unlock(&border->mutex);
   });
 }
@@ -342,7 +445,7 @@ void border_update(struct border* border, bool try_async) {
   pthread_mutex_unlock(&border->mutex);
   return;
 
-  if (!border->wid || !try_async) {
+  if (!border->num_pieces || !try_async) {
     border_update_internal(border, settings);
     pthread_mutex_unlock(&border->mutex);
     return;
@@ -364,13 +467,15 @@ void border_update(struct border* border, bool try_async) {
 
 void border_hide(struct border* border) {
   pthread_mutex_lock(&border->mutex);
-  if (border->wid) {
+  if (border->num_pieces) {
     CFTypeRef transaction = SLSTransactionCreate(border->cid);
     if (transaction) {
-      SLSTransactionOrderWindow(transaction,
-                                border->wid,
-                                0,
-                                border->target_wid);
+      for (int i = 0; i < border->num_pieces; i++) {
+        SLSTransactionOrderWindow(transaction,
+                                  border->wids[i],
+                                  0,
+                                  border->target_wid);
+      }
       SLSTransactionCommit(transaction, 0);
       CFRelease(transaction);
     }
@@ -387,14 +492,16 @@ void border_unhide(struct border* border) {
     return;
   }
 
-  if (border->wid) {
+  if (border->num_pieces) {
     struct settings* settings = border_get_settings(border);
     CFTypeRef transaction = SLSTransactionCreate(border->cid);
     if (transaction) {
-      SLSTransactionOrderWindow(transaction,
-                                border->wid,
-                                settings->border_order,
-                                border->target_wid      );
+      for (int i = 0; i < border->num_pieces; i++) {
+        SLSTransactionOrderWindow(transaction,
+                                  border->wids[i],
+                                  settings->border_order,
+                                  border->target_wid      );
+      }
       SLSTransactionCommit(transaction, 0);
       CFRelease(transaction);
     }

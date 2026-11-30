@@ -11,6 +11,15 @@ asan: | bin
 	clang -std=c99 -Wall -g -fsanitize=address -fsanitize=undefined -fno-omit-frame-pointer -g $(FILES) -o bin/debug $(LIBS)
 	./bin/debug
 
+test: | bin
+	clang -std=c99 -O1 -g -fsanitize=address,undefined tests/border_pieces_test.c src/animation.c src/hashtable.c -o bin/border_pieces_test $(LIBS)
+	./bin/border_pieces_test
+
+# Requires a running borders instance (width=8, no background_color)
+live-test: | bin
+	clang -fobjc-arc -g tests/live_border_test.m -o bin/live_border_test -framework AppKit
+	./bin/live_border_test $$(pgrep -x borders | head -1) $(CURDIR)/bin/borders strips
+
 bin:
 	mkdir bin
 

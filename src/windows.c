@@ -61,9 +61,10 @@ bool windows_window_create(struct table* windows, uint32_t wid, uint64_t sid) {
             window_created = true;
           }
 
-          int32_t radius = 0;
+          // Before macOS 26 windows have no radius to read; 9 matches theirs.
+          // A window that reports 0 is square and gets a square border.
+          int32_t radius = 9;
 
-          // Determine window corner radius
           if (JBSLSWindowIteratorGetCornerRadii) {
             CFArrayRef radii_ref = JBSLSWindowIteratorGetCornerRadii(iterator);
             if (radii_ref && CFArrayGetCount(radii_ref) > 0) {
@@ -72,7 +73,6 @@ bool windows_window_create(struct table* windows, uint32_t wid, uint64_t sid) {
             }
             if (radii_ref) CFRelease(radii_ref);
           }
-          radius = radius > 0 ? radius : 9;
 
           border->radius = radius;
           border->inner_radius = radius + 1;

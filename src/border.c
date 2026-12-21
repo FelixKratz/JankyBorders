@@ -42,7 +42,7 @@ static bool border_calculate_bounds(struct border* border, CGRect* frame, struct
     return false;
   }
 
-  float border_offset = - settings->border_width - BORDER_PADDING;
+  float border_offset = - settings->border_width - settings->border_gap - BORDER_PADDING;
   *frame = CGRectInset(window_frame, border_offset, border_offset);
 
   border->origin = frame->origin;
@@ -83,7 +83,8 @@ static void border_draw(struct border* border, CGRect frame, struct settings* se
   CGMutablePathRef inner_clip_path = CGPathCreateMutable();
   if (settings->border_style == BORDER_STYLE_SQUARE
       && settings->border_order == BORDER_ORDER_ABOVE
-      && settings->border_width >= BORDER_TSMW) {
+      && settings->border_width >= BORDER_TSMW
+      && settings->border_gap == 0.f) {
     // Inset the frame to overlap the rounding of macOS windows to create a
     // truly square border
     path_rect = CGRectInset(border->drawing_bounds,
@@ -101,23 +102,35 @@ static void border_draw(struct border* border, CGRect frame, struct settings* se
   drawing_clip_between_rect_and_path(border->context, frame, inner_clip_path);
 
   if (settings->border_style == BORDER_STYLE_SQUARE) {
+    bool has_gap = settings->border_gap > 0.f;
+    float inset = has_gap
+                  ? -(settings->border_gap + settings->border_width / 2.f)
+                  : -settings->border_width / 2.f;
     if (color_style.stype == COLOR_STYLE_SOLID
        || color_style.stype == COLOR_STYLE_GLOW) {
       drawing_draw_square_with_inset(border->context,
                                      path_rect,
-                                     -settings->border_width / 2.f);
+                                     inset,
+                                     !has_gap        );
     }
     else if (color_style.stype == COLOR_STYLE_GRADIENT) {
       drawing_draw_square_gradient_with_inset(border->context,
                                               gradient,
                                               gradient_dir,
                                               path_rect,
-                                              -settings->border_width / 2.f);
+                                              inset,
+                                              !has_gap        );
     }
   } else {
     float corner_radius = settings->border_style == BORDER_STYLE_ROUND_UNIFORM ? 9.0 : border->radius;
+    CGRect stroke_rect = path_rect;
+    float stroke_radius = corner_radius;
 
-    if (settings->border_style == BORDER_STYLE_ROUND_UNIFORM) {
+    if (settings->border_gap > 0.f) {
+      float gap_offset = settings->border_gap + settings->border_width / 2.f;
+      stroke_rect = CGRectInset(path_rect, -gap_offset, -gap_offset);
+      stroke_radius = corner_radius + gap_offset;
+    } else if (settings->border_style == BORDER_STYLE_ROUND_UNIFORM) {
       drawing_draw_rounded_rect_with_inset(border->context,
                                            path_rect,
                                            corner_radius,
@@ -127,15 +140,15 @@ static void border_draw(struct border* border, CGRect frame, struct settings* se
     if (color_style.stype == COLOR_STYLE_SOLID
        || color_style.stype == COLOR_STYLE_GLOW) {
       drawing_draw_rounded_rect_with_inset(border->context,
-                                           path_rect,
-                                           corner_radius,
+                                           stroke_rect,
+                                           stroke_radius,
                                            false           );
     } else if (color_style.stype == COLOR_STYLE_GRADIENT) {
       drawing_draw_rounded_gradient_with_inset(border->context,
                                                gradient,
                                                gradient_dir,
-                                               path_rect,
-                                               corner_radius  );
+                                               stroke_rect,
+                                               stroke_radius  );
     }
   }
   CGGradientRelease(gradient);
@@ -318,9 +331,11 @@ void border_move(struct border* border) {
     SLSGetWindowBounds(border->cid, border->target_wid, &window_frame);
     CGPoint origin = { .x = window_frame.origin.x
                             - settings->border_width
+                            - settings->border_gap
                             - BORDER_PADDING,
                        .y = window_frame.origin.y
                             - settings->border_width
+                            - settings->border_gap
                             - BORDER_PADDING          };
 
     CFTypeRef transaction = SLSTransactionCreate(border->cid);

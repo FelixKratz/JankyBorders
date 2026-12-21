@@ -34,6 +34,10 @@ API, thereby being faster than comparable tools.
 	Determines the width of the border. For example, width=5.0 creates a border
 	5.0 points wide.
 
+*gap=<float>*
+	Sets a transparent gap between the window edge and the border. For example,
+	gap=3.0 offsets the border 3.0 points outward from the window. Defaults to 0.0.
+
 *hidpi=<boolean>*
 	If set to _on_, the border will be drawn with retina resolution.
 

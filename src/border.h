@@ -38,6 +38,7 @@ struct settings {
   struct color_style background;
 
   float border_width;
+  float border_gap;
   float blur_radius;
   char border_style;
   bool hidpi;

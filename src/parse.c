@@ -102,6 +102,10 @@ uint32_t parse_settings(struct settings* settings, int count, char** arguments) 
     else if (sscanf(arguments[i], "width=%f", &settings->border_width) == 1) {
       update_mask |= BORDER_UPDATE_MASK_ALL;
     }
+    else if (sscanf(arguments[i], "gap=%f", &settings->border_gap) == 1) {
+      if (settings->border_gap < 0.f) settings->border_gap = 0.f;
+      update_mask |= BORDER_UPDATE_MASK_ALL;
+    }
     else if (sscanf(arguments[i], "order=%c", &order) == 1) {
       if (order == 'a') settings->border_order = BORDER_ORDER_ABOVE;
       else settings->border_order = BORDER_ORDER_BELOW;

@@ -54,7 +54,19 @@ void mach_send_message(mach_port_t port, void* message, uint32_t len) {
 void mach_message_callback(CFMachPortRef port, void* data, CFIndex size, void* context) {
   struct mach_server* mach_server = context;
   struct mach_message* message = data;
-  mach_server->handler(message->descriptor.address, message->descriptor.size);
+  if (!message || size < (CFIndex)sizeof(mach_msg_header_t)) return;
+
+  // Only trust the out-of-line descriptor of a well-formed complex message. A crafted
+  // non-complex or short message would otherwise leave attacker-controlled bytes where
+  // the descriptor is expected, handing the handler an arbitrary pointer to dereference.
+  if (size >= (CFIndex)sizeof(struct mach_message)
+      && (message->header.msgh_bits & MACH_MSGH_BITS_COMPLEX)
+      && message->msgh_descriptor_count >= 1
+      && message->descriptor.type == MACH_MSG_OOL_DESCRIPTOR
+      && message->descriptor.address) {
+    mach_server->handler(message->descriptor.address, message->descriptor.size);
+  }
+
   mach_msg_destroy(&message->header);
 }
 
